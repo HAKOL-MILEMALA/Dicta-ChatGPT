@@ -998,3 +998,420 @@
         }
 
         if (description) {
+            description.textContent = descriptionText;
+        }
+
+        item.dataset.dictaState = type;
+        item.title = descriptionText;
+    }
+
+    // ==========================================
+    // תהליך הניקוד המלא
+    // ==========================================
+
+    async function runNakdan(menuItem, genre) {
+        if (requestInProgress) return;
+
+        const composer = findComposer();
+
+        if (!composer) {
+            setMenuItemStatus(
+                menuItem,
+                'נקד ובדוק',
+                'לא מצאתי את תיבת ההודעה. אפשר לרענן את ChatGPT ולנסות שוב.',
+                'error'
+            );
+            return;
+        }
+
+        // שומרים את הטקסט ואת העיצוב המקורי.
+        const snapshot = getComposerSnapshot(composer);
+
+        const originalPlain = snapshot.plainText;
+        const originalFormatted = snapshot.formattedText;
+        const hasFormatting = snapshot.hasFormatting;
+
+        if (!originalPlain.trim()) {
+            setMenuItemStatus(
+                menuItem,
+                'נקד ובדוק',
+                'קודם הדבק טקסט בתיבת ההודעה.',
+                'error'
+            );
+            return;
+        }
+
+        if (originalPlain.length > 30000) {
+            setMenuItemStatus(
+                menuItem,
+                'נקד ובדוק',
+                'הטקסט ארוך מדי. המגבלה היא 30,000 תווים.',
+                'error'
+            );
+            return;
+        }
+
+        const slot = acquireRequestSlot();
+
+        if (!slot.success) {
+            setMenuItemStatus(
+                menuItem,
+                'נקד ובדוק',
+                slot.message,
+                'error'
+            );
+            return;
+        }
+
+        requestInProgress = true;
+        menuItem.disabled = true;
+
+        setMenuItemStatus(
+            menuItem,
+            'מנקד...',
+            'הטקסט נשלח ל-Dicta. נא להמתין.',
+            'working'
+        );
+
+        log('נשלחה בקשת ניקוד', {
+            characters: originalPlain.length,
+            genre,
+            hasFormatting
+        });
+
+        try {
+            const vocalized = await sendToDicta(
+                originalPlain,
+                genre
+            );
+
+            const prompt = buildReviewPrompt(
+                originalPlain,
+                originalFormatted,
+                vocalized,
+                hasFormatting
+            );
+
+            // מאתרים מחדש את העורך, כי הממשק יכול להשתנות
+            // בזמן שבקשת Dicta מתבצעת.
+            const currentComposer = findComposer();
+
+            if (!currentComposer) {
+                throw new Error(
+                    'הניקוד התקבל, אבל לא הצלחתי למצוא מחדש את תיבת ההודעה.'
+                );
+            }
+
+            const inserted = setComposerText(
+                currentComposer,
+                prompt
+            );
+
+            if (!inserted) {
+                throw new Error(
+                    'Dicta סיים לנקד, אבל הכנסת התוצאה לעורך נכשלה. הטקסט המקורי לא נמחק בכוונה.'
+                );
+            }
+
+            setMenuItemStatus(
+                menuItem,
+                'הניקוד מוכן',
+                'התוצאה הוכנסה לתיבה. שלח את ההודעה לבדיקה.',
+                'success'
+            );
+
+            log('הניקוד התקבל והועבר לתיבת ההודעה', {
+                originalLength: originalPlain.length,
+                vocalizedLength: vocalized.length,
+                formattingPreserved: hasFormatting
+            });
+
+        } catch (error) {
+            console.error('[נקדן Dicta] שגיאה:', error);
+
+            setMenuItemStatus(
+                menuItem,
+                'נקד ובדוק',
+                error.message || 'אירעה שגיאה לא ידועה.',
+                'error'
+            );
+
+        } finally {
+            requestInProgress = false;
+            releaseRequestSlot();
+
+            if (menuItem.isConnected) {
+                menuItem.disabled = false;
+            }
+        }
+    }
+
+    // ==========================================
+    // יצירת אייקון לפריט בתפריט
+    // ==========================================
+
+    function makeIcon() {
+        const wrapper = document.createElement('span');
+
+        wrapper.setAttribute(
+            'data-leading-icon-slot',
+            'menu'
+        );
+
+        wrapper.className =
+            'inline-flex flex-none items-center justify-center size-(--icon-leading-size)';
+
+        const mark = document.createElement('span');
+
+        mark.textContent = 'א׳';
+
+        mark.style.cssText = [
+            'display:inline-flex',
+            'align-items:center',
+            'justify-content:center',
+            'width:20px',
+            'height:20px',
+            'border-radius:6px',
+            'font-size:13px',
+            'font-weight:700',
+            'color:var(--text-primary,currentColor)',
+            'background:var(--background-secondary,rgba(127,127,127,.13))'
+        ].join(';');
+
+        wrapper.appendChild(mark);
+
+        return wrapper;
+    }
+
+    // ==========================================
+    // יצירת פריט בתפריט הפלוס
+    // ==========================================
+
+    function createMenuItem(
+        sourceButton,
+        role,
+        titleText,
+        descriptionText
+    ) {
+        const item = sourceButton.cloneNode(false);
+
+        item.removeAttribute('aria-current');
+        item.removeAttribute('aria-selected');
+        item.removeAttribute('tabindex');
+        item.removeAttribute('data-plugin-impression-id');
+
+        item.classList.remove(
+            'bg-secondary-ghost-hover',
+            'opacity-100'
+        );
+
+        item.classList.add('menu-row-opacity');
+
+        item.dataset.dictaMenuItem = 'true';
+        item.dataset.dictaMenuRole = role;
+        item.type = 'button';
+
+        const row = document.createElement('div');
+
+        row.setAttribute(
+            'data-menu-row-content',
+            'true'
+        );
+
+        row.className =
+            'flex w-full min-w-0 items-center gap-[var(--spacing-menu-item-content,calc(var(--spacing)*1.5))]';
+
+        row.appendChild(makeIcon());
+
+        const textWrap = document.createElement('span');
+        textWrap.className = 'flex-1 min-w-0 truncate';
+
+        const textLine = document.createElement('span');
+        textLine.className =
+            'flex min-w-0 items-center gap-menu-row-content';
+
+        const title = document.createElement('span');
+        title.className = 'min-w-0 truncate shrink-0';
+        title.textContent = titleText;
+        title.dataset.dictaTitle = 'true';
+
+        const description = document.createElement('span');
+        description.className =
+            'min-w-0 flex-1 truncate text-sm text-codex-description';
+
+        description.textContent = descriptionText;
+        description.dataset.dictaDescription = 'true';
+
+        textLine.append(title, description);
+        textWrap.appendChild(textLine);
+
+        row.appendChild(textWrap);
+        item.appendChild(row);
+
+        item.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+
+            if (
+                typeof event.stopImmediatePropagation === 'function'
+            ) {
+                event.stopImmediatePropagation();
+            }
+
+            // החלפת סוג הלשון.
+            if (role === 'genre') {
+                const current = getCurrentGenre();
+
+                const nextIndex =
+                    (GENRES.indexOf(current) + 1) % GENRES.length;
+
+                const nextGenre = GENRES[nextIndex];
+
+                setStorage(
+                    STORAGE_GENRE,
+                    nextGenre
+                );
+
+                updateGenreLabels(
+                    item.closest(
+                        '[data-composer-overlay-floating-ui="true"]'
+                    )
+                );
+
+                log(
+                    'סוג הלשון הוחלף',
+                    GENRE_LABELS[nextGenre]
+                );
+
+                return;
+            }
+
+            // הפעלת הניקוד.
+            runNakdan(item, getCurrentGenre());
+        });
+
+        return item;
+    }
+
+    function updateGenreLabels(overlay) {
+        if (!overlay) return;
+
+        const genre = getCurrentGenre();
+
+        const runDescription = overlay.querySelector(
+            '[data-dicta-menu-role="run"] [data-dicta-description]'
+        );
+
+        const genreDescription = overlay.querySelector(
+            '[data-dicta-menu-role="genre"] [data-dicta-description]'
+        );
+
+        if (runDescription) {
+            runDescription.textContent =
+                `ניקוד · ${GENRE_LABELS[genre]}`;
+        }
+
+        if (genreDescription) {
+            genreDescription.textContent =
+                `${GENRE_LABELS[genre]} · לחץ להחלפה`;
+        }
+    }
+
+    // ==========================================
+    // הוספת הפעולות לתפריט הפלוס
+    // ==========================================
+
+    function injectMenuItem() {
+        const overlays = document.querySelectorAll(
+            '[data-composer-overlay-floating-ui="true"]'
+        );
+
+        overlays.forEach(overlay => {
+            const primarySection = overlay.querySelector(
+                '[data-mention-section-id="chatgpt-primary"]'
+            );
+
+            const items = primarySection &&
+                primarySection.querySelector(
+                    '[data-mention-section-items="true"]'
+                );
+
+            if (!items) return;
+
+            // מניעת הוספה כפולה.
+            if (
+                items.querySelector(
+                    '[data-dicta-menu-item="true"]'
+                )
+            ) {
+                return;
+            }
+
+            const sourceButtons = items.querySelectorAll(
+                'button[data-list-navigation-item="true"]'
+            );
+
+            if (!sourceButtons.length) return;
+
+            const source =
+                sourceButtons[1] || sourceButtons[0];
+
+            const genre = getCurrentGenre();
+
+            const runItem = createMenuItem(
+                source,
+                'run',
+                'נקד ובדוק',
+                `ניקוד · ${GENRE_LABELS[genre]}`
+            );
+
+            const genreItem = createMenuItem(
+                source,
+                'genre',
+                'סוג הלשון',
+                `${GENRE_LABELS[genre]} · לחץ להחלפה`
+            );
+
+            items.append(runItem, genreItem);
+        });
+    }
+
+    // ==========================================
+    // הפעלה
+    // ==========================================
+
+    function start() {
+        injectMenuItem();
+
+        const observer = new MutationObserver(() => {
+            injectMenuItem();
+        });
+
+        observer.observe(
+            document.body || document.documentElement,
+            {
+                childList: true,
+                subtree: true
+            }
+        );
+
+        log(
+            'נקדן Dicta גרסה 1.2.1 נטען. הכפתור נמצא בתפריט הפלוס.'
+        );
+    }
+
+    if (!getStorage(STORAGE_GENRE)) {
+        setStorage(STORAGE_GENRE, 'modern');
+    }
+
+    if (document.readyState === 'loading') {
+        document.addEventListener(
+            'DOMContentLoaded',
+            start,
+            { once: true }
+        );
+    } else {
+        start();
+    }
+
+})();
